@@ -5,6 +5,8 @@ from pymongo.database import Database
 
 
 class RateLimiter:
+    _indexes_ready = False
+
     def __init__(self, db: Database, max_requests: int = 10, window_minutes: int = 1):
         """
         Inicializa el limitador de tasa.
@@ -19,8 +21,10 @@ class RateLimiter:
         self.window_minutes = window_minutes
         self.collection = self.db.rate_limit_records
 
-        # Inicializar índices si no existen
-        self._ensure_indexes()
+        # Inicializar índices una sola vez por proceso
+        if not RateLimiter._indexes_ready:
+            self._ensure_indexes()
+            RateLimiter._indexes_ready = True
 
     def _ensure_indexes(self):
         """

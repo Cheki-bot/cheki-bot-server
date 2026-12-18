@@ -199,8 +199,20 @@ class IndexingService:
             return []
         documents = indexers[data.collection_name](records)
         await self.delete_index(data)
+        if not documents:
+            return []
         ids = await self.vector_db.aadd_documents(documents)
         return ids
+
+    async def reindex_collection(self, collection_name: str, batch_size: int = 50) -> int:
+        """Rebuild the vector index of a whole collection; returns the number of records."""
+        ids = [str(doc["_id"]) for doc in self.db[collection_name].find({}, {"_id": 1})]
+        self.db[settings.mongo.collection_name].delete_many({"collection_name": collection_name})
+        for start in range(0, len(ids), batch_size):
+            data = RecordData(_ids=ids[start : start + batch_size], collection_name=collection_name)
+            await self.index_record(data)
+        print(f"Reindexación de '{collection_name}' completa: {len(ids)} registros.")
+        return len(ids)
 
     async def delete_index(self, data: RecordData):
         collection = self.db[settings.mongo.collection_name]

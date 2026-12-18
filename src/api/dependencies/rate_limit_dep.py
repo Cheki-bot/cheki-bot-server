@@ -1,3 +1,4 @@
+import asyncio
 from abc import ABC, abstractmethod
 from typing import Any
 
@@ -42,6 +43,11 @@ class LimitRequest(ABC):
 
         return True
 
+    def _check(self, endpoint: str, conn: Request | WebSocket, db) -> bool:
+        # Blocking MongoDB calls run in a worker thread so they do not stall other users.
+        rate_limiter = RateLimiter(db, self.max_requests, self.window_minutes)
+        return self.rate_limit_dependency(endpoint, conn, rate_limiter)
+
     @abstractmethod
     def get_endpoint_identifier(self, *args, **kwargs) -> str: ...
 
@@ -55,9 +61,8 @@ class LimitWebSocket(LimitRequest):
         return f"WS {websocket.url.path}"
 
     async def __call__(self, websocket: WebSocket, db: MongoDBDep) -> Any:
-        rate_limiter = RateLimiter(db, self.max_requests, self.window_minutes)
         endpoint = self.get_endpoint_identifier(websocket)
-        return self.rate_limit_dependency(endpoint, websocket, rate_limiter)
+        return await asyncio.to_thread(self._check, endpoint, websocket, db)
 
 
 class LimitEndpoint(LimitRequest):
@@ -68,7 +73,6 @@ class LimitEndpoint(LimitRequest):
     def get_endpoint_identifier(self, request: Request) -> str:
         return f"{request.method}:{request.url.path}"
 
-    def __call__(self, request: Request, db: MongoDBDep):
-        rate_limiter = RateLimiter(db, self.max_requests, self.window_minutes)
+    async def __call__(self, request: Request, db: MongoDBDep):
         endpoint = self.get_endpoint_identifier(request)
-        return self.rate_limit_dependency(endpoint, request, rate_limiter)
+        return await asyncio.to_thread(self._check, endpoint, request, db)

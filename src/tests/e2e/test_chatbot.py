@@ -12,6 +12,8 @@ from src.agent.agent import AsyncAgent
 from src.agent.schemas import AgentResponseChunk, Platform
 from src.api.app import create_app
 from src.api.dependencies.injectables import get_agent
+from src.api.routes.chatbot import build_conversation
+from src.api.schemas import QueryRequest
 from src.api.dependencies.rate_limit_dep import LimitEndpoint
 from src.core.config import settings
 from src.mongo import get_async_mongo_db
@@ -21,11 +23,13 @@ class MockAgent(AsyncAgent):
     def __init__(self):
         pass
 
-    async def stream(self, messages):
-        # Simulate different responses based on content
-        if len(messages) > 0 and messages[0].content == "Error":
+    async def stream(self, messages, platform=Platform.WEB, meta=None):
+        if meta is not None:
+            meta["topics"] = ["QUESTIONS_AND_ANSWERS"]
+        # Simulate different responses based on content (the current query is the last message)
+        if len(messages) > 0 and messages[-1].content == "Error":
             raise Exception("Error processing query")
-        elif len(messages) > 0 and messages[0].content == "Test with long content":
+        elif len(messages) > 0 and messages[-1].content == "Test with long content":
             # Simulate a response with long content
             chunks = ["Hello, ", "AI is ", "answering ", "here!"]
             for chunk in chunks:
@@ -39,8 +43,13 @@ class MockAgent(AsyncAgent):
             yield AgentResponseChunk(content="", type="text", done=True)
 
     async def invoke(
-        self, messages: Sequence[BaseMessage], platform: Platform = Platform.TELEGRAM
+        self,
+        messages: Sequence[BaseMessage],
+        platform: Platform = Platform.TELEGRAM,
+        meta: dict | None = None,
     ) -> str:
+        if meta is not None:
+            meta["topics"] = ["CAPABILITIES"]
         return "Mock response"
 
 
@@ -76,6 +85,19 @@ class MockDatabase:
 
     def __init__(self) -> None:
         self.rate_limit_records = MockCollection()
+        if not hasattr(self, "query_logs"):
+            self.query_logs = MockLogCollection()
+
+    def __getitem__(self, name: str):
+        return getattr(self, name)
+
+
+class MockLogCollection:
+    def __init__(self) -> None:
+        self.records: list[dict] = []
+
+    def insert_one(self, record: dict) -> None:
+        self.records.append(record)
 
 
 app = create_app()
@@ -380,3 +402,73 @@ def test_websocket_endpoint_valid_input_with_long_content():
                 assert e.code == 1000
                 break
         assert response == "Hello, AI is answering here!"
+
+
+def test_build_conversation_keeps_chronological_order():
+    query = QueryRequest.model_validate(
+        {
+            "content": "¿Y su plan de gobierno?",
+            "history": [
+                {"role": "user", "content": "¿Quién es candidato por X?"},
+                {"role": "assistant", "content": "Fulano."},
+                {"role": "user", "content": "¿Y su plan de gobierno?"},
+            ],
+        }
+    )
+    messages = build_conversation(query)
+    assert [m.content for m in messages] == [
+        "¿Quién es candidato por X?",
+        "Fulano.",
+        "¿Y su plan de gobierno?",
+    ]
+
+
+def test_build_conversation_appends_missing_query():
+    query = QueryRequest.model_validate(
+        {"content": "Hola", "history": [{"role": "user", "content": "Antes"}]}
+    )
+    assert [m.content for m in build_conversation(query)] == ["Antes", "Hola"]
+
+
+def test_websocket_records_anonymous_query_log():
+    MockDatabase().rate_limit_records.count = 0
+    logs = MockDatabase().query_logs.records
+    logs.clear()
+    with client.websocket_connect("/api/chatbot/ws") as websocket:
+        websocket.send_json({"content": "Hola", "history": []})
+        while not json.loads(websocket.receive_text()).get("done"):
+            pass
+    assert len(logs) == 1
+    record = logs[0]
+    assert record["channel"] == "web" and record["status"] == "ok"
+    assert record["topics"] == ["QUESTIONS_AND_ANSWERS"]
+    assert set(record) == {"created_at", "channel", "status", "topics", "duration_ms"}
+
+
+def test_webhook_records_anonymous_query_log(monkeypatch):
+    MockDatabase().rate_limit_records.count = 0
+    logs = MockDatabase().query_logs.records
+    logs.clear()
+
+    class FakeBot:
+        def __init__(self, token):
+            pass
+
+        async def send_message(self, chat_id, text):
+            assert text == "Mock response"
+
+    monkeypatch.setattr("src.api.routes.chatbot.Bot", FakeBot)
+    response = client.post(
+        "/api/chatbot/webhook",
+        headers=WEBHOOK_HEADERS,
+        json={"message": {"chat": {"id": 123}, "text": "Hola"}},
+    )
+    assert response.status_code == 200
+    assert len(logs) == 1
+    assert logs[0]["channel"] == "telegram" and logs[0]["topics"] == ["CAPABILITIES"]
+    assert "123" not in str(logs[0]) and "Hola" not in str(logs[0])
+
+
+def test_health_endpoint():
+    response = client.get("/api/health")
+    assert response.status_code == 200 and response.json() == {"status": "ok"}

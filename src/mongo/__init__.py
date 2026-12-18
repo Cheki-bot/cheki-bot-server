@@ -28,19 +28,12 @@ async def get_async_mongo_db() -> AsyncGenerator[Database, None]:
 
 
 def get_mongo_db() -> Database:
+    # MongoClient keeps a connection pool and reconnects on its own, so it is created once and
+    # reused (the previous version sent a "ping" to the server on every request).
     global client, db
     if db is None or client is None:
         client, db = init_mongo()
-        return db
-    else:
-        try:
-            # Verificar si el cliente sigue activo intentando acceder a su estado
-            client.admin.command("ping")
-            return db
-        except Exception:
-            # Si hay un error, reinicializar la conexión
-            client, db = init_mongo()
-            return db
+    return db
 
 
 async def get_asyncmongo_db() -> AsyncDatabase:

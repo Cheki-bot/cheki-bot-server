@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from langchain_core.messages import HumanMessage
 
-from src.agent.agent import AsyncAgent
+from src.agent.agent import GENERIC_ERROR_MESSAGE, AsyncAgent
 from src.agent.schemas import Platform, Topic, TopicSelection
 
 
@@ -191,4 +191,6 @@ async def test_stream_error_handling(agent, mock_chat_model, mock_classify_topic
 
     # Should have at least one error chunk
     assert any(chunk.type == "error" for chunk in result)
-    assert any("Test error" in chunk.content for chunk in result)
+    # Internal error details are logged, never shown to the user.
+    assert not any("Test error" in chunk.content for chunk in result)
+    assert any(chunk.content == GENERIC_ERROR_MESSAGE for chunk in result)

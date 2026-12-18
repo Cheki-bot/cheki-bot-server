@@ -1,3 +1,4 @@
+from functools import lru_cache
 from typing import Annotated
 
 from fastapi import Depends
@@ -29,6 +30,7 @@ from src.mongo import get_async_mongo_db
 from src.mongo.consts import FILTERS
 
 
+@lru_cache
 def get_chat_model():
     params = {
         "model": settings.llm.model,
@@ -46,6 +48,7 @@ def get_chat_model():
             raise NotImplementedError("Provider not supported")
 
 
+@lru_cache
 def get_embedding_model() -> Embeddings:
     params = {
         "model": settings.llm.emb_model,
@@ -63,6 +66,7 @@ def get_embedding_model() -> Embeddings:
             raise NotImplementedError("Provider not supported")
 
 
+@lru_cache
 def get_topic_selector() -> AsyncClassifyTopic:
     return AsyncClassifyTopic(
         model=ChatOpenAI(
@@ -77,6 +81,20 @@ def get_topic_selector() -> AsyncClassifyTopic:
     )
 
 
+_vector_index_ready = False
+
+
+def ensure_vector_search_index(vector_db: MongoDBAtlasVectorSearch) -> None:
+    """Create the vector search index once per process instead of on every message."""
+    global _vector_index_ready
+    if _vector_index_ready:
+        return
+    existing = {index["name"] for index in vector_db.collection.list_search_indexes()}
+    if settings.mongo.index_name not in existing:
+        vector_db.create_vector_search_index(settings.mongo.dimensions, FILTERS)
+    _vector_index_ready = True
+
+
 def get_mongo_vdb(emb_model: "EmbeddingModelDep", db: "MongoDBDep") -> VectorStore:
     vector_db = MongoDBAtlasVectorSearch(
         collection=db.get_collection(settings.mongo.collection_name),
@@ -84,7 +102,7 @@ def get_mongo_vdb(emb_model: "EmbeddingModelDep", db: "MongoDBDep") -> VectorSto
         index_name=settings.mongo.index_name,
         relevance_score_fn="cosine",
     )
-    vector_db.create_vector_search_index(settings.mongo.dimensions, FILTERS)
+    ensure_vector_search_index(vector_db)
     return vector_db
 
 

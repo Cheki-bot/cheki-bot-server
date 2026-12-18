@@ -81,7 +81,7 @@ class SearchElection(AsyncCommand):
         )
         return TypeAdapter(list[Election]).validate_python(cursor)
 
-    def __select_election(
+    async def __select_election(
         self,
         elections: list[Election],
         election_name: str,
@@ -92,7 +92,7 @@ class SearchElection(AsyncCommand):
 
         elections_list = "\n".join([e.model_dump_json() for e in elections])
 
-        res = self.chain.invoke(
+        res = await self.chain.ainvoke(
             {
                 "date": get_bo_current_datetime_str(),
                 "messages": [HumanMessage(content=election_name)],
@@ -111,7 +111,7 @@ class SearchElection(AsyncCommand):
         if not year.isnumeric():
             year = str(get_bo_current_datetime().year)
         elections = await self.__get_elections(topic_selection, year)
-        election = self.__select_election(elections, topic_selection.optimized_query)
+        election = await self.__select_election(elections, topic_selection.optimized_query)
         return election
 
     async def __call__(self, topic_selection: TopicSelection) -> Optional[Election]:
