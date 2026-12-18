@@ -4,6 +4,7 @@ from typing import Any
 from fastapi import HTTPException, Request, WebSocket
 
 from src.api.dependencies.injectables import MongoDBDep
+from src.core.config import settings
 from src.core.rate_limiting import RateLimiter
 
 
@@ -13,9 +14,18 @@ class LimitRequest(ABC):
         self.window_minutes = window_minutes
 
     def get_client_identifier(self, conn: Request | WebSocket):
+        """Return the client IP, using only X-Forwarded-For entries added by trusted proxies.
+
+        The leftmost entries of X-Forwarded-For are whatever the client sent, so trusting them
+        lets anyone bypass the limit with a fake IP per request. Each trusted proxy appends the
+        address it saw, so the real client IP is `trusted_proxy_hops` entries from the right.
+        """
         forwarded_for = conn.headers.get("x-forwarded-for")
-        if forwarded_for:
-            return forwarded_for.split(",")[0].strip()
+        hops = settings.trusted_proxy_hops
+        if forwarded_for and hops > 0:
+            ips = [ip.strip() for ip in forwarded_for.split(",") if ip.strip()]
+            if ips:
+                return ips[-hops] if len(ips) >= hops else ips[0]
         return conn.client.host if conn.client else "unknown"
 
     def rate_limit_dependency(

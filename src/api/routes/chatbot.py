@@ -1,3 +1,4 @@
+import hmac
 import json
 import os
 import re
@@ -8,6 +9,7 @@ from typing import Any, Dict
 from fastapi import (
     APIRouter,
     Depends,
+    Header,
     HTTPException,
     WebSocket,
     WebSocketDisconnect,
@@ -21,6 +23,7 @@ from src.api.dependencies import AgentDep
 from src.api.dependencies.injectables import MongoDBDep
 from src.api.dependencies.rate_limit_dep import LimitEndpoint, LimitWebSocket
 from src.api.schemas import QueryRequest
+from src.core.config import settings
 
 
 def limpiar_markdown(texto: str) -> str:
@@ -29,6 +32,24 @@ def limpiar_markdown(texto: str) -> str:
     texto = re.sub(r"^\s*[\*\-]\s*|\d+\.\s*", "", texto, flags=re.MULTILINE)
     texto = re.sub(r"\[([^\]]+)\]\([^\)]+\)", r"\1", texto)
     return texto.strip()
+
+
+def verify_telegram_secret(
+    x_telegram_bot_api_secret_token: str | None = Header(default=None),
+) -> None:
+    """Reject webhook calls that do not come from Telegram.
+
+    Telegram sends the secret_token given to setWebhook in this header. Without this check anyone
+    could call the webhook, spend LLM credits and make the bot message any chat_id.
+    """
+    expected = settings.telegram_webhook_secret
+    if expected is None or not expected.get_secret_value():
+        print("ERROR: TELEGRAM_WEBHOOK_SECRET no está configurado; se rechaza el webhook.")
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+    received = x_telegram_bot_api_secret_token or ""
+    if not hmac.compare_digest(received.encode(), expected.get_secret_value().encode()):
+        raise HTTPException(status_code=403, detail="Forbidden")
 
 
 chatbot_router = APIRouter(prefix="/chatbot", tags=["Chatbot"])
@@ -98,7 +119,10 @@ async def websocket_endpoint(websocket: WebSocket, agent: AgentDep, db: MongoDBD
         await websocket.close(code=1011)
 
 
-@chatbot_router.post("/webhook", dependencies=[Depends(LimitEndpoint(10, 1))])
+@chatbot_router.post(
+    "/webhook",
+    dependencies=[Depends(verify_telegram_secret), Depends(LimitEndpoint(10, 1))],
+)
 async def telegram_webhook(
     update: Dict[str, Any],
     agent: AgentDep,

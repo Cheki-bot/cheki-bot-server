@@ -1,6 +1,7 @@
 import json
 from typing import Sequence
 
+from pydantic import SecretStr
 from fastapi import WebSocketDisconnect
 from fastapi.exceptions import HTTPException
 from fastapi.testclient import TestClient
@@ -11,6 +12,8 @@ from src.agent.agent import AsyncAgent
 from src.agent.schemas import AgentResponseChunk, Platform
 from src.api.app import create_app
 from src.api.dependencies.injectables import get_agent
+from src.api.dependencies.rate_limit_dep import LimitEndpoint
+from src.core.config import settings
 from src.mongo import get_async_mongo_db
 
 
@@ -82,6 +85,10 @@ app.dependency_overrides[get_async_mongo_db] = lambda: MockDatabase()
 
 client = TestClient(app)
 
+WEBHOOK_SECRET = "test-webhook-secret"
+settings.telegram_webhook_secret = SecretStr(WEBHOOK_SECRET)
+WEBHOOK_HEADERS = {"X-Telegram-Bot-Api-Secret-Token": WEBHOOK_SECRET}
+
 
 def test_websocket_rate_limit():
     """
@@ -124,6 +131,7 @@ def test_chatbot_webhook_endpoint_rate_limiting():
     for i in range(10):
         response = client.post(
             "/api/chatbot/webhook",
+            headers=WEBHOOK_HEADERS,
             json={
                 "content": f"Hello, how are you? {i}",
                 "history": [{"role": "user", "content": "Hi"}],
@@ -134,6 +142,7 @@ def test_chatbot_webhook_endpoint_rate_limiting():
     # Make the 11th request (should be blocked by rate limiting)
     response = client.post(
         "/api/chatbot/webhook",
+        headers=WEBHOOK_HEADERS,
         json={
             "content": "This should be blocked",
             "history": [{"role": "user", "content": "Hi"}],
@@ -141,6 +150,53 @@ def test_chatbot_webhook_endpoint_rate_limiting():
     )
     assert response.status_code == 429
     assert "Rate limit exceeded" in response.json().get("detail", "")
+
+
+def test_webhook_rejects_missing_secret():
+    MockDatabase().rate_limit_records.count = 0
+    response = client.post("/api/chatbot/webhook", json={})
+    assert response.status_code == 403
+
+
+def test_webhook_rejects_wrong_secret():
+    MockDatabase().rate_limit_records.count = 0
+    response = client.post(
+        "/api/chatbot/webhook",
+        headers={"X-Telegram-Bot-Api-Secret-Token": "wrong"},
+        json={},
+    )
+    assert response.status_code == 403
+
+
+def test_webhook_rejects_when_secret_not_configured():
+    MockDatabase().rate_limit_records.count = 0
+    original = settings.telegram_webhook_secret
+    settings.telegram_webhook_secret = None
+    try:
+        response = client.post("/api/chatbot/webhook", headers=WEBHOOK_HEADERS, json={})
+        assert response.status_code == 403
+    finally:
+        settings.telegram_webhook_secret = original
+
+
+class _FakeConn:
+    def __init__(self, headers: dict, host: str = "10.0.0.1"):
+        self.headers = headers
+        self.client = type("Client", (), {"host": host})()
+
+
+def test_client_identifier_ignores_spoofed_forwarded_for():
+    limit = LimitEndpoint()
+    original = settings.trusted_proxy_hops
+    settings.trusted_proxy_hops = 1
+    try:
+        conn = _FakeConn({"x-forwarded-for": "1.2.3.4, 203.0.113.7"})
+        assert limit.get_client_identifier(conn) == "203.0.113.7"  # type: ignore[arg-type]
+        assert limit.get_client_identifier(_FakeConn({})) == "10.0.0.1"  # type: ignore[arg-type]
+        settings.trusted_proxy_hops = 0
+        assert limit.get_client_identifier(conn) == "10.0.0.1"  # type: ignore[arg-type]
+    finally:
+        settings.trusted_proxy_hops = original
 
 
 def test_websocket_endpoint_valid_input():

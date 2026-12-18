@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Optional
 
 from pydantic import BaseModel, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -43,7 +43,13 @@ class Settings(BaseSettings):
     mongo: MongoConfig
     allow_origins: Annotated[list[str], NoDecode]
     telegram_token: SecretStr
+    # Secret sent by Telegram in the X-Telegram-Bot-Api-Secret-Token header. It must match the
+    # secret_token passed to setWebhook; while unset, the webhook rejects every request.
+    telegram_webhook_secret: Optional[SecretStr] = None
     chekibot_api: str
+    # Number of reverse proxies in front of the app that append to X-Forwarded-For.
+    # The client IP is read that many entries from the right, so clients cannot spoof it.
+    trusted_proxy_hops: int = 1
 
     # model configurations
     model_config = SettingsConfigDict(
