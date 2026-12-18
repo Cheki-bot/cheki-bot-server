@@ -8,7 +8,6 @@ from pymongo.database import Database
 from src.agent.context_managers.context_builder import ContextBuilder
 from src.agent.interfaces import BuildContext
 from src.agent.schemas import TopicSelection
-from src.core.tools import get_bo_current_datetime
 from src.mongo.models import NewsVerification
 
 
@@ -41,10 +40,11 @@ class BuildNewsVerificatiosContext(BuildContext):
         }
         filters: dict = {"_id": {"$in": list(ids)}}
 
+        # Only filter by year when the user asked for one: defaulting to the current year hid
+        # every verification published in previous years.
         year_str = str(topic_selection.params.get("year", ""))
-        year = int(year_str) if year_str.isnumeric() else get_bo_current_datetime().year
-
-        if year:
+        if year_str.isnumeric():
+            year = int(year_str)
             from_date = datetime(year, 1, 1)
             to_date = datetime(year, 12, 31)
 

@@ -59,7 +59,7 @@ class BuildCalendarContext(BuildContext):
         retriever = self.vdb.as_retriever(search_kwargs=search_kwargs)
         docs = await retriever.ainvoke(topic_selection.optimized_query)
         ids = {
-            ObjectId(doc.metadata.get("data_di"))
+            ObjectId(doc.metadata.get("data_id"))
             for doc in docs
             if doc.metadata.get("data_id") is not None
         }
@@ -67,7 +67,9 @@ class BuildCalendarContext(BuildContext):
         events_raw = self.db[CalendarEvent.__collection_name__].find(filters)
         events = TypeAdapter(list[CalendarEvent]).validate_python(events_raw)
 
-        now = get_bo_current_datetime()
+        # MongoDB stores naive datetimes; compare naive values so that user-supplied dates and
+        # the defaults can be compared without a TypeError.
+        now = get_bo_current_datetime().replace(tzinfo=None)
         default_from_date = now - timedelta(days=30)
         default_to_date = now + timedelta(days=30)
 
@@ -77,8 +79,10 @@ class BuildCalendarContext(BuildContext):
         try:
             from_date = datetime.fromisoformat(start_date) if start_date else default_from_date
             to_date = datetime.fromisoformat(end_date) if end_date else default_to_date
+            from_date = from_date.replace(tzinfo=None)
+            to_date = to_date.replace(tzinfo=None)
             to_date = to_date if to_date > from_date else from_date + timedelta(days=30)
-        except ValueError:
+        except (TypeError, ValueError):
             from_date = default_from_date
             to_date = default_to_date
 
@@ -88,7 +92,11 @@ class BuildCalendarContext(BuildContext):
             "calendar_id": calendar.id,
         }
         events_raw = self.db[CalendarEvent.__collection_name__].find(filters)
-        events.extend(TypeAdapter(list[CalendarEvent]).validate_python(events_raw))
+        seen_ids = {event.id for event in events}
+        for event in TypeAdapter(list[CalendarEvent]).validate_python(events_raw):
+            if event.id not in seen_ids:
+                seen_ids.add(event.id)
+                events.append(event)
 
         context_builder.add_calendars([calendar])
         context_builder.add_events(events)

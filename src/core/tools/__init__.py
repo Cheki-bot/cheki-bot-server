@@ -17,9 +17,9 @@ def sanitize_text_input(text: str) -> str:
 
 
 def get_bo_current_datetime():
-    bo_tz = pytz.timezone("America/La_Paz")
-    dt_bo = bo_tz.localize(datetime.now())
-    return dt_bo
+    # datetime.now() is the server's local time (UTC on Render); localizing it would label UTC
+    # as La Paz time and shift every "current date" 4 hours ahead.
+    return datetime.now(pytz.timezone("America/La_Paz"))
 
 
 def get_bo_current_datetime_str():
