@@ -93,7 +93,7 @@ docker-compose up
 
 **Run specific services:**
 ```bash
-docker-compose up -d chroma_db
+docker-compose up -d dev_mongo_db
 ```
 
 **Stop services:**
@@ -240,8 +240,8 @@ class AsyncAgent:
     """Abstract base class for agents."""
     pass
 
-class ChromaContextManager:
-    """Context manager for ChromaDB."""
+class IndexingService:
+    """Indexes MongoDB records into the vector store."""
     pass
 ```
 
@@ -633,7 +633,7 @@ ALLOW_ORIGINS="http://localhost:5173"
 LLM_PROVIDER="openai"
 LLM_MODEL="gpt-3.5-turbo"
 LLM_API_KEY="sk-..."
-CHROMA_PERSIST_DIRECTORY="chroma_db"
+TELEGRAM_WEBHOOK_SECRET="random-secret"
 ```
 
 **Python environment:**

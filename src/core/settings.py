@@ -20,10 +20,6 @@ class GoogleConfig(BaseModel):
     folder_id: str
 
 
-class ChromaConfig(BaseModel):
-    persist_directory: str
-
-
 class MongoConfig(BaseModel):
     uri: str
     db_name: str
@@ -38,7 +34,6 @@ class Settings(BaseSettings):
 
     # env vars
     llm: LLMConfig
-    chroma: ChromaConfig
     google: GoogleConfig
     mongo: MongoConfig
     allow_origins: Annotated[list[str], NoDecode]
@@ -57,6 +52,8 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         env_nested_delimiter="_",
         env_nested_max_split=1,
+        # Ignore unknown variables (e.g. the old CHROMA_* ones) instead of failing at startup.
+        extra="ignore",
     )
 
     @field_validator("allow_origins", mode="before")

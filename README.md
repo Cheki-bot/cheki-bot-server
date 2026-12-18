@@ -1,234 +1,125 @@
 # Cheki-Bot Server
 
-A sophisticated conversational AI system built with Python, FastAPI, and LangChain Core, designed to provide intelligent chatbot capabilities using various language models including Nebius and OpenAI.
+Backend of **Checki-bot**, the Chequea Bolivia assistant that answers questions about Bolivian
+elections (verified news, candidacies, government plans, electoral calendar and FAQs) using only
+the information loaded by the team in the admin panel.
 
-## Features
+Built with Python 3.12, FastAPI, LangChain and MongoDB Atlas (data + vector search).
 
-- **Multi-LLM Support**: Integrates with Nebius and OpenAI language models
-- **Vector Database Integration**: Uses ChromaDB for context management and retrieval-augmented generation (RAG)
-- **Modular Architecture**: Agent-based design for easy extension and maintenance
-- **Async/Await Support**: Non-blocking operations for better performance
-- **FastAPI Backend**: High-performance web framework with automatic API documentation
-- **Conversation Context Management**: Persistent conversation handling with context managers
-- **End-to-End Testing**: Comprehensive test suite with unit and integration tests
-- **Docker Support**: Containerized deployment with Docker Compose
+## How it works
 
-## Project Structure
+1. The team loads data in the admin panel (`data-feeder-checkibot-server`), which writes it to
+   MongoDB.
+2. This server follows MongoDB change streams and indexes every insert/update/delete into the
+   `vectors` collection (Atlas Vector Search). The stream position is saved in
+   `change_stream_state`, so changes made while the server was asleep or restarting are indexed
+   when it starts again; if that position is lost, the affected collection is fully reindexed.
+3. For each question the agent rewrites the query, classifies its topics, builds the context
+   from the database and asks the chat model to answer **only** with that context.
+4. Each answered question is recorded anonymously in `query_logs` (see *Usage statistics*).
 
-```sh
-.
-├── .env.example              # Environment variables template
-├── .github/                  # GitHub workflows
-│   ├── workflows/
-│   │   ├── pytest.yml        # Test workflow
-│   │   └── ruff-linter.yml   # Linting workflow
-├── Dockerfile                # Docker configuration
-├── README.md                 # This file
-├── commands.py               # Utility commands
-├── docker-compose.yml        # Docker Compose configuration
-├── main.py                   # Entry point for the application
-├── pyproject.toml            # Dependencies and project configuration
-├── scripts/                  # Utility scripts
-│   └── create_vectordb.py    # Database setup script
-├── src/
-│   ├── __init__.py           # Package initialization
-│   ├── agents/               # Agent implementations for different LLMs
-│   │   ├── __init__.py       # Package initialization
-│   │   ├── nebius_agent.py   # Nebius LLM agent
-│   │   ├── openai_agent.py   # OpenAI LLM agent
-│   │   └── context_managers/ # Context management components
-│   │       ├── __init__.py   # Package initialization
-│   │       ├── chroma_cm.py  # ChromaDB-based context manager
-│   │       └── prompts.py    # Prompt templates
-│   ├── api/                  # API layer with routes and app setup
-│   │   ├── __init__.py       # Package initialization
-│   │   ├── app.py            # FastAPI application factory
-│   │   ├── deps.py           # Dependency injection
-│   │   ├── models.py         # Pydantic models for API requests/responses
-│   │   └── routes/           # API endpoints
-│   │       ├── __init__.py   # Package initialization
-│   │       └── chatbot.py    # Chat endpoint implementation
-│   ├── core/                 # Core system components
-│   │   ├── __init__.py       # Package initialization
-│   │   ├── agent.py          # Base Agent class
-│   │   ├── consts.py         # Constants
-│   │   └── entities/         # Core entity classes
-│   │       ├── __init__.py   # Package initialization
-│   │       ├── context_manager.py  # Base context manager interface
-│   │       └── vector_store.py     # Base vector store interface
-│   ├── settings.py           # Configuration management
-│   ├── tests/                # Test suite
-│   │   ├── __init__.py       # Package initialization
-│   │   ├── test_agent.py     # Unit tests for agents
-│   │   └── e2e/              # End-to-end tests
-│   │       ├── __init__.py   # Package initialization
-│   │       └── test_chatbot.py # End-to-end chatbot tests
-│   └── tools/                # Utility tools
-│       ├── __init__.py       # Package initialization
-└── docs/                     # Documentation files
-    └── terminal_commands.md  # Terminal commands documentation
-```
+## Endpoints
 
-## Prerequisites
+| Endpoint | Description |
+|---|---|
+| `GET /api/health` | Liveness check. Used to wake the server up and keep it awake. |
+| `WS /api/chatbot/ws` | Web chat. Send `{"content": "...", "history": [{"role": "user"\|"assistant", "content": "..."}]}` and receive JSON chunks until `done: true`. |
+| `POST /api/chatbot/webhook` | Telegram webhook. Requires the `X-Telegram-Bot-Api-Secret-Token` header. |
 
-- Python 3.12+
-- uv package manager
-- Docker (optional)
+Interactive API docs: `/docs` and `/redoc`.
 
-## Installation
-
-1. Clone the repository:
-
-    ```bash
-    git clone <repository-url>
-    cd cheki-bot-server
-    ```
-
-    *Clones the repository from the provided URL and enters the project directory.*
-
-2. Synchronize environment and install dependencies:
-
-    ```bash
-    uv sync # This creates the virtual environment and installs the project dependencies
-    source venv/bin/activate  # On Windows: venv\Scripts\activate
-    ```
-
-    *Synchronizes the environment and installs the necessary project dependencies.*
-    **Note**: Ensure `uv` is installed and available in your PATH. If not installed yet, install it via: [https://github.com/astral-sh/uv](https://docs-astral-sh.translate.goog/uv/?_x_tr_sl=en&_x_tr_tl=es&_x_tr_hl=es&_x_tr_pto=tc)
-
-3. Set up environment variables:
-
-    ```bash
-    cp .env.example .env
-    # Edit .env with your actual API keys and configurations
-    ```
-
-    *Copies the example environment file and configures the actual API keys and settings.*
+Both chat endpoints are limited to 10 requests per minute per client IP.
 
 ## Configuration
 
-Create a `.env` file based on the provided `.env.example`:
+Copy `.env.example` to `.env` and fill it in. Main variables:
 
-- `ALLOW_ORIGINS`: CORS allowed origins (default: <http://localhost:5173>)
-- `LLM_PROVIDER`: Language model provider (default: openai)
-- `LLM_MODEL`: LLM model to use (default: gpt-3.5-turbo)
-- `LLM_EMB_MODEL`: LLM embedding model (default: text-embedding-3-small)
-- `LLM_API_KEY`: Your LLM API key (required)
-- `LLM_TEMPERATURE`: Sampling temperature for LLM responses (default: 0.7)
-- `LLM_MAX_TOKENS`: Maximum tokens in LLM responses (default: 1000)
-- `LLM_CONTEXT_LENGTH`: Maximum context length for LLM (default: 32768)
-- `CHROMA_PERSIST_DIRECTORY`: ChromaDB persistence directory (default: chroma_db)
+| Variable | Description |
+|---|---|
+| `ALLOW_ORIGINS` | Comma-separated CORS origins (the web chat URL). |
+| `LLM_PROVIDER`, `LLM_MODEL`, `LLM_EMB_MODEL`, `LLM_API_KEY` | Chat and embedding models. The topic classifier always uses OpenAI `gpt-5-nano` with the same key. |
+| `LLM_TEMPERATURE`, `LLM_MAX_TOKENS`, `LLM_CONTEXT_LENGTH` | Model parameters. |
+| `MONGO_URI`, `MONGO_DB_NAME` | MongoDB connection. Change streams require a replica set (any Atlas cluster). |
+| `MONGO_COLLECTION_NAME`, `MONGO_INDEX_NAME`, `MONGO_DIMENSIONS` | Vector store collection, index name and embedding size. |
+| `TELEGRAM_TOKEN` | Telegram bot token. |
+| `TELEGRAM_WEBHOOK_SECRET` | Random string (letters, digits, `_`, `-`). While unset, the Telegram webhook rejects every request. |
+| `TRUSTED_PROXY_HOPS` | Reverse proxies that append to `X-Forwarded-For` (default `1`, Render). Used to get the real client IP for rate limiting. |
+| `GOOGLE_*`, `CHEKIBOT_API` | Used by the data import scripts. |
 
-## Running the Application
+### Telegram webhook
 
-### Development Mode
+After setting `TELEGRAM_WEBHOOK_SECRET`, register the webhook with the same value:
 
 ```bash
-python main.py
+curl "https://api.telegram.org/bot<TELEGRAM_TOKEN>/setWebhook" \
+  -d "url=https://<your-server>/api/chatbot/webhook" \
+  -d "secret_token=<TELEGRAM_WEBHOOK_SECRET>"
 ```
 
-### Using Docker
+### Keeping the server awake (free hosting)
+
+Free Render services sleep after 15 minutes without traffic and take about a minute to wake up.
+The `Keep API awake` GitHub Actions workflow pings `/api/health` every 10 minutes: set the
+repository variable `BOT_HEALTH_URL` (Settings → Secrets and variables → Actions → Variables) to
+`https://<your-server>/api/health`. GitHub disables scheduled workflows after 60 days without
+repository activity; re-enable it from the Actions tab if that happens.
+
+## Usage statistics
+
+Every answered question stores one document in the `query_logs` collection with only:
+`created_at` (UTC), `channel` (`web` or `telegram`), `status` (`ok` or `error`), `topics` and
+`duration_ms`. The question text, IP addresses and Telegram chat ids are **not** stored.
+
+Monthly report (dates inclusive, Bolivia time):
+
+```bash
+uv run python -m scripts.query_stats --desde 2026-03-01 --hasta 2026-05-31 --por mes
+```
+
+`--por` accepts `dia`, `semana` or `mes`. Without a terminal, the count is also visible in MongoDB
+Atlas → Browse Collections → `query_logs`, filtering for example by
+`{"created_at": {"$gte": ISODate("2026-03-01T04:00:00Z"), "$lt": ISODate("2026-06-01T04:00:00Z")}}`.
+
+## Running
+
+```bash
+uv sync
+cp .env.example .env   # then edit it
+uv run uvicorn main:app --reload
+```
+
+With Docker (includes a local MongoDB with vector search):
 
 ```bash
 docker-compose up
 ```
 
-The API will be available at `http://localhost:8000`.
-
-## API Documentation
-
-The system includes automatic API documentation:
-
-- OpenAPI specification: `http://localhost:8000/docs`
-- ReDoc interface: `http://localhost:8000/redoc`
-
-## Usage Examples
-
-### Chat Endpoint
-
-The chatbot provides two endpoints:
-
-1. `POST /chatbot/telegram_webhook` - For handling Telegram webhook updates
-2. `GET /chatbot/ws` - For real-time WebSocket chat interactions
-
-#### 1. POST `/chatbot/telegram_webhook`
-
-Send a POST request to handle Telegram webhook updates:
-
-```bash
-# POST endpoint for chat messages
-curl -X POST "http://localhost:8000/api/chatbot/telegram_webhook" \
-  -H "Content-Type: application/json" \
-  -d '{"content": "Hello, how are you?", "history": []}'
-```
-
-#### 2. GET `/api/chatbot/ws`
-
-Open a WebSocket connection for real-time chat interactions:
-
-```bash
-# WebSocket endpoint for real-time chat
-curl -X GET "ws://localhost:8000/api/chatbot/ws"
-```
-
-### Health Check
-
-```bash
-curl http://localhost:8000/health
-```
-
-## Core Components
-
-### Agents
-
-- `NebiusAgent`: Implements Nebius LLM integration
-- `OpenAIAgent`: Implements OpenAI GPT model integration
-
-### Context Managers
-
-- `ChromaCM`: ChromaDB-based context manager for semantic search
-- Handles conversation history and retrieval of relevant information
-
-### Core Classes
-
-- `Agent`: Base class for all agent implementations
-- `BaseEntity`: Base entity for conversation data structures
-
-## Testing
-
-Run unit tests:
-
-```bash
-uv run pytest src/tests/test_agent.py
-```
-
-Run end-to-end tests:
-
-```bash
-uv run pytest src/tests/e2e/
-```
-
-Run all tests:
+## Tests and linting
 
 ```bash
 uv run pytest
+uv run ruff check .
+uv run ruff format .
 ```
 
-## Development Workflow
+## Project structure
 
-1. Follow PEP 8 coding standards
-2. Use type hints throughout the codebase
-3. Write comprehensive docstrings
-4. Add unit tests for new functionality
-5. Run linters and formatters before committing
-6. Ensure all tests pass before merging
-
-## Acknowledgements
-
-- Built with [FastAPI](https://fastapi.tiangolo.com/)
-- Uses [LangChain Core](https://python.langchain.com/)
-- Vector storage powered by [ChromaDB](https://docs.trychroma.com/)
-
-## Contact
-
-For support or questions, please open an issue in the repository.
+```text
+main.py                     FastAPI entry point
+commands.py                 Data scripts: --download, --fill, --create (vector DB)
+scripts/                    Data import, vector DB creation and query_stats.py
+src/
+  agent/
+    agent.py                AsyncAgent: classify -> build context -> answer
+    commands/               Topic classification and per-topic context builders
+    context_managers/       Prompts and context formatting
+  api/
+    app.py                  FastAPI app factory (CORS, routers)
+    lifespan.py             Change stream indexing with saved resume position
+    routes/                 /chatbot (WebSocket, Telegram webhook) and /health
+    dependencies/           Dependency injection and rate limiting
+    services/               Indexing and anonymous query logging
+  core/                     Settings, rate limiter, helpers
+  mongo/                    MongoDB connection and models
+  tests/                    Unit and end-to-end tests
+```
